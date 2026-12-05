@@ -36,12 +36,12 @@ g0 = -1 * [0; 0; g]; % Column vector
 syms d theta a alpha real
 
 function A = dhTransform(d, theta, a, alpha)
-% General Homogeneous Transformation Matrix (Denavit-Hartenberg)
-% Standard DH transformation from frame i-1 to frame i
-A = [cos(theta), -sin(theta)*cos(alpha),  sin(theta)*sin(alpha), a*cos(theta);
-    sin(theta),  cos(theta)*cos(alpha), -cos(theta)*sin(alpha), a*sin(theta);
-    0,           sin(alpha),             cos(alpha),            d;
-    0,           0,                      0,                     1];
+    % General Homogeneous Transformation Matrix (Denavit-Hartenberg)
+    % Standard DH transformation from frame i-1 to frame i
+    A = [cos(theta), -sin(theta)*cos(alpha),  sin(theta)*sin(alpha), a*cos(theta);
+        sin(theta),  cos(theta)*cos(alpha), -cos(theta)*sin(alpha), a*sin(theta);
+        0,           sin(alpha),             cos(alpha),            d;
+        0,           0,                      0,                     1];
 end
 
 %% Define Joint Variables and Kinematic Parameters
@@ -227,7 +227,7 @@ T_total = simplify(T_l1 + T_l2 + T_l3);
 fprintf("Total Kinetic Energy:\n");
 disp(T_total);
 
-% Manipulator Inertia Matrix B(q) (Slides 18-19, 22-23):
+% Manipulator Inertia Matrix B(q):
 % T = 1/2 * dq^T * B(q) * dq
 % B(q) = sum_i [ m_li * (J_P^li)^T * J_P^li + (J_O^li)^T * R_i * I_li^i * R_i^T * J_O^li ]
 B1 = simplify(m_l1 * (J_p_l1.' * J_p_l1) + J_o_l1.' * (Rb1 * I_l1 * Rb1.') * J_o_l1);
