@@ -1,0 +1,508 @@
+clear all
+close all
+clc
+
+%% Load Robot Model from URDF
+robot = importrobot('../00001_PRR_zzy.urdf');
+robot.DataFormat = 'row';
+
+showdetails(robot);
+show(robot);
+fig = gcf;
+fig.Theme = "light"; % Set to have light background
+
+
+eeName   = robot.BodyNames{end}; % End-effector frame name ('ee')
+baseName = robot.BaseName;        % Base frame name ('base_link')
+
+% Fixed link structural dimensions [m] from URDF geometry
+a_l1 = 0.50; % Length of link 1 (prismatic travel offset)
+a_l2 = 0.40; % Offset of link 2 along x-axis
+a_l3 = 0.40; % Length of link 3 along z-axis to the end-effector
+linkParams = [a_l1 a_l2 a_l3];
+
+% Fixed link weights [Kg] from URDF geometry
+m_l1 = 1;
+m_l2 = 1;
+m_l3 = 1;
+linkMasses = [m_l1 m_l2 m_l3];
+
+% Gravity vector
+g = -9.81 * [0 0 1];
+
+%% DH Parameter Symbols (Standard Definition)
+syms d theta a alpha real
+
+function A = dhTransform(d, theta, a, alpha)
+% General Homogeneous Transformation Matrix (Denavit-Hartenberg)
+% Standard DH transformation from frame i-1 to frame i
+A = [cos(theta), -sin(theta)*cos(alpha),  sin(theta)*sin(alpha), a*cos(theta);
+    sin(theta),  cos(theta)*cos(alpha), -cos(theta)*sin(alpha), a*sin(theta);
+    0,           sin(alpha),             cos(alpha),            d;
+    0,           0,                      0,                     1];
+end
+
+%% Define Joint Variables and Kinematic Parameters
+% Joint 1: Prismatic along z0 (variable d1 = q1)
+% Joint 2: Revolute about z1  (variable theta2 = q2)
+% Joint 3: Revolute about z2  (variable theta3 = q3)
+syms q1 q2 q3 real
+
+q_sym = [q1 q2 q3];
+
+% % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % %
+%                                                                         %
+% Denavit-Hartenberg Table: [ d | theta | a | alpha ]                     %
+%                                                                         %
+% % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % % %
+DH_table = [q1   0    0     0;
+            0    q2   a2  -pi/2;
+            0    q3   0    pi/2];
+
+%% Direct Kinematics
+
+function [Tbe, pe, Rbe, frames] = computeDirectKinematics(q, linkParams)
+    % Direct kinematics for the PRR (zzy) manipulator.
+    %
+    % Inputs:
+    %   q          - 1x3 or 3x1 joint vector [q1, q2, q3] (symbolic or numeric)
+    %                  q1 : prismatic displacement along z0 [m]
+    %                  q2 : revolute angle about z1 [rad]
+    %                  q3 : revolute angle about z2 [rad]
+    %   linkParams - 1x3 vector of fixed URDF dimensions [a1, a2, a3] [m]
+    %
+    % Outputs:
+    %   Tbe    - 4x4 homogeneous transformation matrix (base_link -> ee)
+    %   pe     - 3x1 end-effector position vector [px; py; pz] [m]
+    %   Rbe    - 3x3 end-effector rotation matrix
+    %   frames - Struct containing intermediate transforms (Ab0, A01, A12, A23, A3e, Ab1, Ab2)
+    
+    q1 = q(1);
+    q2 = q(2);
+    q3 = q(3);
+    
+    a1 = linkParams(1); % Link 1 prismatic travel offset [m]
+    a2 = linkParams(2); % Link 2 x-axis offset [m]
+    a3 = linkParams(3); % Link 3 z-axis length to end-effector [m]
+    
+    % Standard Denavit-Hartenberg Table: [d, theta, a, alpha]
+    DH = [q1,  0,   0,   0;
+        0,   q2,  a2, -pi/2;
+        0,   q3,  0,   pi/2];
+    
+    % Consecutive DH frame transformations
+    A01 = dhTransform(DH(1,1), DH(1,2), DH(1,3), DH(1,4));
+    A12 = dhTransform(DH(2,1), DH(2,2), DH(2,3), DH(2,4));
+    A23 = dhTransform(DH(3,1), DH(3,2), DH(3,3), DH(3,4));
+    
+    % Base offset (base_link -> frame 0): 0.15 m pedestal + a1 housing offset
+    Ab0 = [1, 0, 0, 0;
+        0, 1, 0, 0;
+        0, 0, 1, 0.15 + a1;
+        0, 0, 0, 1];
+    
+    % Tool offset (frame 3 -> ee): a3 along z3
+    A3e = [1, 0, 0, 0;
+        0, 1, 0, 0;
+        0, 0, 1, a3;
+        0, 0, 0, 1];
+    
+    % Forward kinematics chain
+    Ab1 = Ab0 * A01;
+    Ab2 = Ab1 * A12;
+    T03 = A01 * A12 * A23;
+    Tbe = Ab0 * T03 * A3e;
+    
+    % Simplify only when inputs are symbolic
+    if isa(Tbe, 'sym')
+        Tbe = simplify(Tbe);
+        Ab1 = simplify(Ab1);
+        Ab2 = simplify(Ab2);
+    end
+    
+    pe  = Tbe(1:3, 4);
+    Rbe = Tbe(1:3, 1:3);
+    
+    % Export intermediate frames for Jacobian computation
+    frames.Ab0 = Ab0;
+    frames.A01 = A01;
+    frames.A12 = A12;
+    frames.A23 = A23;
+    frames.A3e = A3e;
+    frames.Ab1 = Ab1;
+    frames.Ab2 = Ab2;
+end
+
+% Symbolic Direct Kinematics
+[Tbe, pe, Rbe, frames] = computeDirectKinematics(q_sym, linkParams);
+
+% Z-axes, and rotation matrices in base frame
+Ab0 = frames.Ab0;
+Ab1 = frames.Ab1;
+Ab2 = frames.Ab2;
+
+z0 = Ab0(1:3, 3);  p0 = Ab0(1:3, 4);  R_b1 = Ab1(1:3, 1:3);
+z1 = Ab1(1:3, 3);  p1 = Ab1(1:3, 4);  R_b2 = Ab2(1:3, 1:3);
+z2 = Ab2(1:3, 3);  p2 = Ab2(1:3, 4);  R_b3 = Ab3(1:3, 1:3);
+
+%% Geometric Jacobian [P R R]
+
+function [J_geo] = computeGeometricJacobian(frames, pe)
+    % Symbolic geometric Jacobian [P R R]
+    %
+    % Computes the 6x3 geometric Jacobian mapping joint velocities to end-effector
+    % spatial velocity, ordered as [J_p; J_o] (linear then angular).
+    %
+    % Inputs:
+    %   frames - Intermediate frames
+    %
+    % Outputs:
+    %   J_geo  - 6x3 symbolic geometric Jacobian [J_p; J_o]
+    %   J_p - 3x3 symbolic linear-velocity part
+    %   J_o - 3x3 symbolic angular-velocity part
+    Ab0 = frames.Ab0;
+    Ab1 = frames.Ab1;
+    Ab2 = frames.Ab2;
+    
+    % Joint 1: Prismatic joint along z0
+    z0 = Ab0(1:3, 3);
+    p0 = Ab0(1:3, 4);
+    
+    % Joint 2: Revolute joint about z1
+    z1  = Ab1(1:3, 3);
+    p1  = Ab1(1:3, 4);
+    
+    % Joint 3: Revolute joint about z2
+    z2  = Ab2(1:3, 3);
+    p2  = Ab2(1:3, 4);
+    
+    % Columns of the linear velocity Jacobian J_p:
+    % Joint 1 (Prismatic): joint1_p = z0
+    % Joint 2 (Revolute):  joint2_p = z1 x (pe - p1)
+    % Joint 3 (Revolute):  joint3_p = z2 x (pe - p2)
+    joint1_p = z0;
+    joint2_p = cross(z1, pe - p1);
+    joint3_p = cross(z2, pe - p2);
+    J_p = simplify([joint1_p, joint2_p, joint3_p]);
+    
+    % Columns of the angular velocity Jacobian J_o:
+    % Joint 1 (Prismatic): joint1_o = [0; 0; 0]
+    % Joint 2 (Revolute):  joint2_o = z1
+    % Joint 3 (Revolute):  joint3_o = z2
+    joint1_o = zeros(3, 1);
+    joint2_o = z1;
+    joint3_o = z2;
+    J_o = simplify([joint1_o, joint2_o, joint3_o]);
+    
+    % Full Geometric Jacobian J_geo = [J_p; J_o]
+    J_geo = [J_p; J_o];
+end
+
+[J] = computeGeometricJacobian(frames, pe);
+
+%% Kinetic Energy
+
+syms I_l1_xx I_l1_yy I_l1_zz I_l1_xy I_l1_xz I_l1_yz real
+
+I_l1 = [ I_l1_xx -I_l1_xy -I_l1_xz;
+        -I_l1_xy  I_l1_yy -I_l1_yz;
+        -I_l1_xz -I_l1_yz  I_l1_zz];
+
+syms I_l2_xx I_l2_yy I_l2_zz I_l2_xy I_l2_xz I_l2_yz real
+
+I_l2 = [ I_l2_xx -I_l2_xy -I_l2_xz;
+        -I_l2_xy  I_l2_yy -I_l2_yz;
+        -I_l2_xz -I_l2_yz  I_l2_zz];
+
+syms I_l3_xx I_l3_yy I_l3_zz I_l3_xy I_l3_xz I_l3_yz real
+
+I_l3 = [ I_l3_xx -I_l3_xy -I_l3_xz;
+        -I_l3_xy  I_l3_yy -I_l3_yz;
+        -I_l3_xz -I_l3_yz  I_l3_zz];
+
+% Symbolic Center of Mass offsets along each link's local frame
+syms lc1 lc2 lc3 real
+% Link Center of Mass (CoM) positions in base frame
+p_l1 = p1 + R_b1 * [0; 0; -lc1];
+p_l2 = p2 + R_b2 * [-lc2; 0; 0];
+p_l3 = p2 + R_b3 * [0; 0; lc3];
+
+syms qd1 qd2 qd3 real
+qd = [qd1; qd2; qd3];
+
+syms pd_l1 pd_l2 pd_l3 real
+pd = [pd_l1; pd_l2; pd_l3];
+
+syms w_l1 w_l2 w_l3 real
+w = [w_l1; w_l2; w_l3];
+
+% Link 1
+% To compute linear and angular velocity we use the Geometric Jacobian
+% For Link 1 we take into consideration only the first column of J
+J_p_l1 = [z0, zeros(3,1), zeros(3,1)];
+J_o_l1 = zeros(3, 3);
+
+pd_l1 = JP_l1 * qd;
+w_l1 = JO_l1 * qd;
+
+tau_1 = 1/2 * m_l1 * (pd_l1.') * pd_l1 + 1/2 * w_l1.' * I_l1 * w_l1;
+
+% Link 2
+% To compute linear and angular velocity we use the Geometric Jacobian
+% For Link 2 we take into consideration the first 2 columns of J
+J_p_l2 = [z0, cross(z1, p_l2 - p1), zeros(3,1)];
+J_o_l2 = [zeros(3,1), z1, zeros(3,1)];
+
+pd_l2 = J_l2(1:3, 1:2);
+w_l2 = J_l2(4:6, 1:2);
+
+tau_2 = 1/2 * m_l1 * (pd_l2.') * pd_l2 + 1/2 * w_l2.' * I_l2 * w_l2;
+
+% Link 3
+% To compute linear and angular velocity we use the Geometric Jacobian
+% For Link 3 we take into consideration all the columns of J
+J_p_l3 = [z0, cross(z1, p_l3 - p1), cross(z2, p_l3 - p2)];
+J_o_l3 = [zeros(3,1), z1, z2];
+
+pd_l3 = J_l3(1:3, :);
+w_l3 = J_l3(4:6, :);
+
+tau_3 = 1/2 * m_l1 * (pd_l3.') * pd_l3 + 1/2 * w_l3.' * I_l3 * w_l3;
+
+% Total Kinetic Energy
+
+tau = tau_1 + tau_2 + tau_3;
+
+%% 1. Definition of Dynamic Variables and Gravity Vector
+% Generalized coordinates and velocities
+syms dq1 dq2 dq3 real
+q  = [q1; q2; q3];
+dq = [dq1; dq2; dq3];
+
+% Analytical link masses (Slides 4, 20)
+m_l1 = m1_a;
+m_l2 = m2_a;
+m_l3 = m3_a;
+
+% Acceleration of gravity vector in base frame Sigma_0 (Slides 20, 25)
+% Base z-axis points upward, gravity acts downwards along -z0
+syms g real
+g0 = [0; 0; -g];
+
+% Local Center-of-Mass coordinates expressed in link frame Sigma_i (Slide 21)
+syms xc1 yc1 zc1 xc2 yc2 zc2 xc3 yc3 zc3 real
+p_l1_1 = [xc1; yc1; zc1]; % CoM of link 1 in Frame 1
+p_l2_2 = [xc2; yc2; zc2]; % CoM of link 2 in Frame 2
+p_l3_3 = [xc3; yc3; zc3]; % CoM of link 3 in Frame 3
+
+% Link inertia tensors relative to CoM expressed in link frame Sigma_i: I_li^i
+% Symmetric matrices relative to central axes (Slides 10-15)
+syms I1xx I1yy I1zz I1xy I1xz I1yz real
+syms I2xx I2yy I2zz I2xy I2xz I2yz real
+syms I3xx I3yy I3zz I3xy I3xz I3yz real
+
+I_l1_1 = [I1xx I1xy I1xz;
+          I1xy I1yy I1yz;
+          I1xz I1yz I1zz];
+
+I_l2_2 = [I2xx I2xy I2xz;
+          I2xy I2yy I2yz;
+          I2xz I2yz I2zz];
+
+I_l3_3 = [I3xx I3xy I3xz;
+          I3xy I3yy I3yz;
+          I3xz I3yz I3zz];
+
+
+%% 2. Steiner's Theorem (Parallel Axis Theorem) Formulation (Slides 14-15)
+% The inertia tensor I with respect to a frame obtained by translating the CoM 
+% frame Sigma_C by vector r is:
+% I = I_C + m * S^T(r)*S(r) = I_C + m * (r^T*r*eye(3) - r*r^T)
+
+% Skew-symmetric operator function S(r)
+s = @(w) [  0    -w(3)  w(2);
+           w(3)   0    -w(1);
+          -w(2)  w(1)   0  ];
+
+% Link 1: Shift from CoM to Frame 1 origin by vector r1 = p_l1_1
+r1 = p_l1_1;
+I_O1_1 = simplify(I_l1_1 + m_l1 * ((r1.' * r1)*eye(3) - (r1 * r1.')));
+
+% Link 2: Shift from CoM to Frame 2 origin by vector r2 = p_l2_2
+r2 = p_l2_2;
+I_O2_2 = simplify(I_l2_2 + m_l2 * ((r2.' * r2)*eye(3) - (r2 * r2.')));
+
+% Link 3: Shift from CoM to Frame 3 origin by vector r3 = p_l3_3
+r3 = p_l3_3;
+I_O3_3 = simplify(I_l3_3 + m_l3 * ((r3.' * r3)*eye(3) - (r3 * r3.')));
+
+fprintf('\n--- Steiner Inertia Tensors about Link Frame Origins (Slide 14) ---\n');
+fprintf('Link 1 Inertia about Frame 1 Origin:\n'); disp(I_O1_1);
+fprintf('Link 2 Inertia about Frame 2 Origin:\n'); disp(I_O2_2);
+fprintf('Link 3 Inertia about Frame 3 Origin:\n'); disp(I_O3_3);
+
+
+%% 3. Forward Kinematics for Link Frames and CoM Positions (Slide 21)
+% Base-to-link homogeneous transformations: T_0^i = Ab0 * A01 * ... * A(i-1)i
+T_b1 = Ab0 * A01;
+T_b2 = Ab0 * A01 * A12;
+T_b3 = Ab0 * A01 * A12 * A23;
+
+% Rotation matrices from base frame Sigma_0 to link frames Sigma_i
+R1 = T_b1(1:3, 1:3);
+R2 = T_b2(1:3, 1:3);
+R3 = T_b3(1:3, 1:3);
+
+% Origins of link frames in base frame
+p_O1 = T_b1(1:3, 4);
+p_O2 = T_b2(1:3, 4);
+p_O3 = T_b3(1:3, 4);
+
+% Joint axes and origins in base frame for Jacobian assembly (Slides 16-17)
+z0 = Ab0(1:3, 3);        p0 = Ab0(1:3, 4);        % Joint 1 (Prismatic)
+z1 = T_b1(1:3, 3);       p1 = T_b1(1:3, 4);       % Joint 2 (Revolute)
+z2 = T_b2(1:3, 3);       p2 = T_b2(1:3, 4);       % Joint 3 (Revolute)
+
+% Positions of Link Centers of Mass in base frame Sigma_0 (Slide 21):
+% p_li = R_i * p_li^i + p_Oi
+p_l1 = simplify(R1 * p_l1_1 + p_O1);
+p_l2 = simplify(R2 * p_l2_2 + p_O2);
+p_l3 = simplify(R3 * p_l3_3 + p_O3);
+
+fprintf('\n--- Center of Mass Positions in Base Frame Sigma_0 (Slide 21) ---\n');
+fprintf('p_l1 =\n'); disp(p_l1);
+fprintf('p_l2 =\n'); disp(p_l2);
+fprintf('p_l3 =\n'); disp(p_l3);
+
+
+%% 4. Partial Jacobians for Link Centers of Mass (Slides 16-17)
+% For link i, the partial Jacobians relate joint velocities to Cartesian velocities:
+% dp_li = J_P_li * dq
+% omega_i = J_O_li * dq
+
+% Link 1 (Affected only by Joint 1 - Prismatic):
+% Column 1: j_P1 = z0, j_O1 = 0
+% Columns 2, 3: zero
+J_P_l1 = [z0, zeros(3,1), zeros(3,1)];
+J_O_l1 = [zeros(3,1), zeros(3,1), zeros(3,1)];
+
+% Link 2 (Affected by Joint 1 - Prismatic, and Joint 2 - Revolute):
+% Column 1: j_P1 = z0,                      j_O1 = 0
+% Column 2: j_P2 = z1 x (p_l2 - p1),        j_O2 = z1
+% Column 3: zero
+J_P_l2 = [z0, cross(z1, p_l2 - p1), zeros(3,1)];
+J_O_l2 = [zeros(3,1), z1, zeros(3,1)];
+
+% Link 3 (Affected by Joints 1, 2, and 3):
+% Column 1: j_P1 = z0,                      j_O1 = 0
+% Column 2: j_P2 = z1 x (p_l3 - p1),        j_O2 = z1
+% Column 3: j_P3 = z2 x (p_l3 - p2),        j_O3 = z2
+J_P_l3 = [z0, cross(z1, p_l3 - p1), cross(z2, p_l3 - p2)];
+J_O_l3 = [zeros(3,1), z1, z2];
+
+
+%% 5. Kinetic Energy - Manual (Slides 6-18)
+% König's Theorem (Slides 12, 16):
+% T_li = 1/2 * m_li * dp_li^T * dp_li + 1/2 * omega_i^T * I_li * omega_i
+% where I_li = R_i * I_li^i * R_i^T is the CoM inertia tensor in base frame.
+
+% CoM Inertia tensors rotated into base frame Sigma_0 (Slides 10, 15):
+I_l1_0 = simplify(R1 * I_l1_1 * R1.');
+I_l2_0 = simplify(R2 * I_l2_2 * R2.');
+I_l3_0 = simplify(R3 * I_l3_3 * R3.');
+
+% Linear velocities of the CoMs
+dp_l1 = J_P_l1 * dq;
+dp_l2 = J_P_l2 * dq;
+dp_l3 = J_P_l3 * dq;
+
+% Angular velocities of the links
+omega_1 = J_O_l1 * dq;
+omega_2 = J_O_l2 * dq;
+omega_3 = J_O_l3 * dq;
+
+% Translational kinetic energy of each link (Slide 7)
+T_l1_trans = simplify(1/2 * m_l1 * (dp_l1.' * dp_l1));
+T_l2_trans = simplify(1/2 * m_l2 * (dp_l2.' * dp_l2));
+T_l3_trans = simplify(1/2 * m_l3 * (dp_l3.' * dp_l3));
+
+% Rotational kinetic energy of each link (Slide 10)
+T_l1_rot = simplify(1/2 * (omega_1.' * I_l1_0 * omega_1));
+T_l2_rot = simplify(1/2 * (omega_2.' * I_l2_0 * omega_2));
+T_l3_rot = simplify(1/2 * (omega_3.' * I_l3_0 * omega_3));
+
+% Total kinetic energy of each link (Slide 16)
+T_l1 = simplify(T_l1_trans + T_l1_rot);
+T_l2 = simplify(T_l2_trans + T_l2_rot);
+T_l3 = simplify(T_l3_trans + T_l3_rot);
+
+% Total kinetic energy of the manipulator (Slide 18): T = sum_i T_li
+T_total = simplify(T_l1 + T_l2 + T_l3);
+
+% Manipulator Inertia Matrix B(q) (Slides 18-19, 22-23):
+% T = 1/2 * dq^T * B(q) * dq
+% B(q) = sum_i [ m_li * (J_P^li)^T * J_P^li + (J_O^li)^T * R_i * I_li^i * R_i^T * J_O^li ]
+B1 = simplify(m_l1 * (J_P_l1.' * J_P_l1) + J_O_l1.' * I_l1_0 * J_O_l1);
+B2 = simplify(m_l2 * (J_P_l2.' * J_P_l2) + J_O_l2.' * I_l2_0 * J_O_l2);
+B3 = simplify(m_l3 * (J_P_l3.' * J_P_l3) + J_O_l3.' * I_l3_0 * J_O_l3);
+
+B = simplify(B1 + B2 + B3);
+
+% Equivalent calculation from Hessian of kinetic energy:
+B_hessian = simplify(jacobian(jacobian(T_total, dq).', dq));
+
+fprintf('\n--- Kinetic Energy & Inertia Matrix B(q) (Slide 18) ---\n');
+fprintf('Total Kinetic Energy T(q, dq) [J]:\n'); disp(T_total);
+fprintf('Manipulator Inertia Matrix B(q):\n'); disp(B);
+
+% Checks on Kinetic Energy and Inertia Matrix:
+% Check 1: Symmetry B(q) = B^T(q) (Slide 19)
+sym_check = simplify(B - B.');
+fprintf('Inertia matrix symmetry check B - B^T (should be zero):\n');
+disp(sym_check);
+
+% Check 2: Quadratic form equivalence T = 1/2*dq'*B*dq (Slide 19)
+quad_check = simplify(T_total - 1/2*dq.'*B*dq);
+fprintf('Kinetic energy quadratic form check (should be zero):\n');
+disp(quad_check);
+
+% Check 3: Jacobian summation vs Hessian derivation
+hess_check = simplify(B - B_hessian);
+fprintf('Hessian vs Jacobian summation check (should be zero):\n');
+disp(hess_check);
+
+
+%% 6. Potential Energy - Manual (Slides 20-21)
+% Gravitational potential energy of link i (Slide 20):
+% U_li = - m_li * g0^T * p_li
+U_l1 = simplify(- m_l1 * (g0.' * p_l1));
+U_l2 = simplify(- m_l2 * (g0.' * p_l2));
+U_l3 = simplify(- m_l3 * (g0.' * p_l3));
+
+% Total gravitational potential energy (Slide 20): U = sum_i U_li
+U_total = simplify(U_l1 + U_l2 + U_l3);
+
+% Gravity generalized force vector g(q) = (dU/dq)^T (Slide 25)
+g1 = simplify(diff(U_total, q1));
+g2 = simplify(diff(U_total, q2));
+g3 = simplify(diff(U_total, q3));
+g_vec = [g1; g2; g3];
+
+% Alternative calculation from partial linear Jacobians (Slide 26):
+% g_i(q) = - sum_j m_lj * g0^T * j_Pi^lj(q)
+g1_J = simplify(- (m_l1*g0.'*J_P_l1(:,1) + m_l2*g0.'*J_P_l2(:,1) + m_l3*g0.'*J_P_l3(:,1)));
+g2_J = simplify(- (m_l1*g0.'*J_P_l1(:,2) + m_l2*g0.'*J_P_l2(:,2) + m_l3*g0.'*J_P_l3(:,2)));
+g3_J = simplify(- (m_l1*g0.'*J_P_l1(:,3) + m_l2*g0.'*J_P_l2(:,3) + m_l3*g0.'*J_P_l3(:,3)));
+g_vec_J = [g1_J; g2_J; g3_J];
+
+fprintf('\n--- Potential Energy & Gravity Vector g(q) (Slides 20, 25) ---\n');
+fprintf('Potential Energy of Link 1 U_l1 [J]:\n'); disp(U_l1);
+fprintf('Potential Energy of Link 2 U_l2 [J]:\n'); disp(U_l2);
+fprintf('Potential Energy of Link 3 U_l3 [J]:\n'); disp(U_l3);
+fprintf('Total Potential Energy U(q) [J]:\n');     disp(U_total);
+fprintf('Gravity Generalized Force Vector g(q):\n'); disp(g_vec);
+
+% Check on potential energy derivations:
+g_equiv_check = simplify(g_vec - g_vec_J);
+fprintf('Gravity vector equivalence check (g_from_U - g_from_J == 0):\n');
+disp(g_equiv_check);

@@ -21,7 +21,8 @@ a2 = 0.40; % Offset of link 2 along x-axis
 a3 = 0.40; % Length of link 3 along z-axis to the end-effector
 linkParams = [a1 a2 a3];
 
-g = -9.81 * [0 0 1]; % Gravity vector
+% Gravity vector
+g = -9.81 * [0 0 1];
 
 %% DH Parameter Symbols (Standard Definition)
 syms d theta a alpha real
@@ -276,7 +277,7 @@ view(ax2, 3);
 
 drawnow;
 
-%% Geometric Jacobian [P R R] - Manual Symbolic Derivation
+%% Geometric Jacobian [P R R]
 
 fprintf('\n########### Geometric Jacobian [P R R] - Manual ###########\n');
 
