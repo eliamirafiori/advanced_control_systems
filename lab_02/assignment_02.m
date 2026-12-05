@@ -28,7 +28,9 @@ m_l3 = 1;
 linkMasses = [m_l1 m_l2 m_l3];
 
 % Gravity vector
-g = -9.81 * [0 0 1];
+
+syms g real
+g0 = -1 * [0; 0; g]; % Column vector
 
 %% DH Parameter Symbols (Standard Definition)
 syms d theta a alpha real
@@ -191,7 +193,7 @@ J_o_l1 = zeros(3, 3);
 pd_l1 = J_p_l1 * qd;
 w_l1 = J_o_l1 * qd;
 
-tau_1 = 1/2 * m_l1 * (pd_l1.') * pd_l1 ...
+T_l1 = 1/2 * m_l1 * (pd_l1.') * pd_l1 ...
         + 1/2 * w_l1.' * (Rb1 *  I_l1 * Rb1.') * w_l1;
 
 % Link 2
@@ -203,7 +205,7 @@ J_o_l2 = [zeros(3,1), z1, zeros(3,1)];
 pd_l2 = J_p_l2 * qd;
 w_l2 = J_o_l2 * qd;
 
-tau_2 = 1/2 * m_l1 * (pd_l2.') * pd_l2 ...
+T_l2 = 1/2 * m_l1 * (pd_l2.') * pd_l2 ...
         + 1/2 * w_l2.' * (Rb2 *  I_l2 * Rb2.') * w_l2;
 
 % Link 3
@@ -215,15 +217,15 @@ J_o_l3 = [zeros(3,1), z1, z2];
 pd_l3 = J_p_l3 * qd;
 w_l3 = J_o_l3 * qd;
 
-tau_3 = 1/2 * m_l1 * (pd_l3.') * pd_l3 ...
+T_l3 = 1/2 * m_l1 * (pd_l3.') * pd_l3 ...
         + 1/2 * w_l3.' * (Rb3 *  I_l3 * Rb3.') * w_l3;
 
 % Total Kinetic Energy
 
-tau = simplify(tau_1 + tau_2 + tau_3);
+T_total = simplify(T_l1 + T_l2 + T_l3);
 
 fprintf("Total Kinetic Energy:\n");
-disp(tau);
+disp(T_total);
 
 % Manipulator Inertia Matrix B(q) (Slides 18-19, 22-23):
 % T = 1/2 * dq^T * B(q) * dq
@@ -233,13 +235,13 @@ B2 = simplify(m_l2 * (J_p_l2.' * J_p_l2) + J_o_l2.' * (Rb2 * I_l2 * Rb2.') * J_o
 B3 = simplify(m_l3 * (J_p_l3.' * J_p_l3) + J_o_l3.' * (Rb3 * I_l3 * Rb3.') * J_o_l3);
 
 B = simplify(B1 + B2 + B3);
-tau_alternative = simplify(1/2 * qd.' * B * qd);
+T_total_alt = simplify(1/2 * qd.' * B * qd);
 
 fprintf("Total Kinetic Energy Alternative:\n");
-disp(tau_alternative);
+disp(T_total_alt);
 
 % Check discrepancies
-diff_tau = simplify(tau - tau_alternative);
+diff_tau = simplify(T_total - T_total_alt);
 
 if isequal(diff_tau, sym(0))
     fprintf('Kinetic Energy: OK\n');
@@ -248,36 +250,12 @@ else
 end
 
 %% Potential Energy
-% Gravitational potential energy of link i (Slide 20):
 % U_li = - m_li * g0^T * p_li
 U_l1 = simplify(- m_l1 * (g0.' * p_l1));
 U_l2 = simplify(- m_l2 * (g0.' * p_l2));
 U_l3 = simplify(- m_l3 * (g0.' * p_l3));
 
-% Total gravitational potential energy (Slide 20): U = sum_i U_li
 U_total = simplify(U_l1 + U_l2 + U_l3);
 
-% Gravity generalized force vector g(q) = (dU/dq)^T (Slide 25)
-g1 = simplify(diff(U_total, q1));
-g2 = simplify(diff(U_total, q2));
-g3 = simplify(diff(U_total, q3));
-g_vec = [g1; g2; g3];
-
-% Alternative calculation from partial linear Jacobians (Slide 26):
-% g_i(q) = - sum_j m_lj * g0^T * j_Pi^lj(q)
-g1_J = simplify(- (m_l1*g0.'*J_P_l1(:,1) + m_l2*g0.'*J_P_l2(:,1) + m_l3*g0.'*J_P_l3(:,1)));
-g2_J = simplify(- (m_l1*g0.'*J_P_l1(:,2) + m_l2*g0.'*J_P_l2(:,2) + m_l3*g0.'*J_P_l3(:,2)));
-g3_J = simplify(- (m_l1*g0.'*J_P_l1(:,3) + m_l2*g0.'*J_P_l2(:,3) + m_l3*g0.'*J_P_l3(:,3)));
-g_vec_J = [g1_J; g2_J; g3_J];
-
-fprintf('\n--- Potential Energy & Gravity Vector g(q) (Slides 20, 25) ---\n');
-fprintf('Potential Energy of Link 1 U_l1 [J]:\n'); disp(U_l1);
-fprintf('Potential Energy of Link 2 U_l2 [J]:\n'); disp(U_l2);
-fprintf('Potential Energy of Link 3 U_l3 [J]:\n'); disp(U_l3);
-fprintf('Total Potential Energy U(q) [J]:\n');     disp(U_total);
-fprintf('Gravity Generalized Force Vector g(q):\n'); disp(g_vec);
-
-% Check on potential energy derivations:
-g_equiv_check = simplify(g_vec - g_vec_J);
-fprintf('Gravity vector equivalence check (g_from_U - g_from_J == 0):\n');
-disp(g_equiv_check);
+fprintf('Total Potential Energy:\n');
+disp(U_total);
